@@ -1,8 +1,10 @@
 import type { Metadata } from 'next';
 import './globals.css';
 
+const productionHost = process.env.VERCEL_PROJECT_PRODUCTION_URL;
+
 export const metadata: Metadata = {
-  metadataBase: new URL('https://choegang-math-erp-260830.sites.openai.com'),
+  metadataBase: new URL(productionHost ? `https://${productionHost}` : 'http://localhost:3000'),
   title: '최강수학미래수 | 학원 관리 ERP',
   description: '학생, 출결, 학습기록, 수납, 월간보고서를 한곳에서 관리하는 최강수학미래수 ERP MVP',
   openGraph: {
