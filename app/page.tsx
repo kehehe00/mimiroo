@@ -70,6 +70,90 @@ type Student = {
   note: string;
 };
 
+type StudentRow = {
+  id: string;
+  name: string;
+  school: string;
+  grade: string;
+  phone: string;
+  guardian: string;
+  teacher: Student['teacher'];
+  class_name: string;
+  class_time: string;
+  attendance: AttendanceStatus;
+  attendance_rate: number;
+  homework: HomeworkStatus;
+  payment: PaymentStatus;
+  overdue_amount: number;
+  report: ReportStatus;
+  last_record: string;
+  note: string;
+};
+
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+const hasCloudDatabase = Boolean(supabaseUrl && supabaseKey);
+
+function fromRow(row: StudentRow): Student {
+  return {
+    id: row.id,
+    name: row.name,
+    school: row.school,
+    grade: row.grade,
+    phone: row.phone,
+    guardian: row.guardian,
+    teacher: row.teacher,
+    className: row.class_name,
+    classTime: row.class_time,
+    attendance: row.attendance,
+    attendanceRate: row.attendance_rate,
+    homework: row.homework,
+    payment: row.payment,
+    overdueAmount: row.overdue_amount,
+    report: row.report,
+    lastRecord: row.last_record,
+    note: row.note,
+  };
+}
+
+function toRow(student: Student): StudentRow {
+  return {
+    id: student.id,
+    name: student.name,
+    school: student.school,
+    grade: student.grade,
+    phone: student.phone,
+    guardian: student.guardian,
+    teacher: student.teacher,
+    class_name: student.className,
+    class_time: student.classTime,
+    attendance: student.attendance,
+    attendance_rate: student.attendanceRate,
+    homework: student.homework,
+    payment: student.payment,
+    overdue_amount: student.overdueAmount,
+    report: student.report,
+    last_record: student.lastRecord,
+    note: student.note,
+  };
+}
+
+async function supabaseRequest(path: string, init?: RequestInit) {
+  if (!supabaseUrl || !supabaseKey) throw new Error('Supabase is not configured.');
+  const response = await fetch(`${supabaseUrl}/rest/v1/${path}`, {
+    ...init,
+    headers: {
+      apikey: supabaseKey,
+      Authorization: `Bearer ${supabaseKey}`,
+      'Content-Type': 'application/json',
+      Prefer: 'return=minimal',
+      ...init?.headers,
+    },
+  });
+  if (!response.ok) throw new Error(`Supabase request failed: ${response.status}`);
+  return response;
+}
+
 const seedStudents: Student[] = [
   { id: 'S001', name: '김도윤', school: '미래중학교', grade: '중1', phone: '010-0000-1001', guardian: '김가온(모)', teacher: '김현우 강사', className: '중1 개념반', classTime: '월·수 16:00', attendance: '출석', attendanceRate: 96, homework: '완료', payment: '완납', overdueAmount: 0, report: '작성완료', lastRecord: '오늘 14:38', note: '방정식 활용 이해도가 안정적이며 풀이 과정을 잘 설명함.' },
   { id: 'S002', name: '이서연', school: '가온중학교', grade: '중1', phone: '010-0000-1002', guardian: '이한결(부)', teacher: '김현우 강사', className: '중1 개념반', classTime: '월·수 16:00', attendance: '지각', attendanceRate: 91, homework: '확인필요', payment: '완납', overdueAmount: 0, report: '검토필요', lastRecord: '오늘 13:52', note: '계산 실수는 줄었으나 지각 후 집중 회복에 시간이 필요함.' },
@@ -132,6 +216,7 @@ export default function Home() {
   const [mobileMenu, setMobileMenu] = useState(false);
   const [students, setStudents] = useState<Student[]>(seedStudents);
   const [storageReady, setStorageReady] = useState(false);
+  const [cloudStatus, setCloudStatus] = useState<'connecting' | 'connected' | 'local'>('connecting');
   const [search, setSearch] = useState('');
   const [grade, setGrade] = useState('전체 학년');
   const [teacher, setTeacher] = useState('전체 강사');
@@ -139,12 +224,36 @@ export default function Home() {
   const [addOpen, setAddOpen] = useState(false);
 
   useEffect(() => {
-    const saved = window.localStorage.getItem('academy-erp-students');
-    if (saved) {
-      try { setStudents(JSON.parse(saved) as Student[]); }
-      catch { window.localStorage.removeItem('academy-erp-students'); }
+    let active = true;
+    async function loadStudents() {
+      if (hasCloudDatabase) {
+        try {
+          const response = await supabaseRequest('students?select=*&order=id.asc', {
+            headers: { Prefer: 'return=representation' },
+          });
+          const rows = await response.json() as StudentRow[];
+          if (active && rows.length > 0) {
+            setStudents(rows.map(fromRow));
+            setCloudStatus('connected');
+            setStorageReady(true);
+            return;
+          }
+        } catch {
+          if (active) setCloudStatus('local');
+        }
+      } else if (active) {
+        setCloudStatus('local');
+      }
+
+      const saved = window.localStorage.getItem('academy-erp-students');
+      if (saved && active) {
+        try { setStudents(JSON.parse(saved) as Student[]); }
+        catch { window.localStorage.removeItem('academy-erp-students'); }
+      }
+      if (active) setStorageReady(true);
     }
-    setStorageReady(true);
+    void loadStudents();
+    return () => { active = false; };
   }, []);
 
   useEffect(() => {
@@ -170,13 +279,19 @@ export default function Home() {
   function updateAttendance(studentId: string, status: AttendanceStatus) {
     setStudents((current) => current.map((student) => student.id === studentId ? { ...student, attendance: status } : student));
     setSelected((current) => current?.id === studentId ? { ...current, attendance: status } : current);
+    if (hasCloudDatabase) {
+      void supabaseRequest(`students?id=eq.${encodeURIComponent(studentId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ attendance: status, last_record: '방금 수정' }),
+      }).then(() => setCloudStatus('connected')).catch(() => setCloudStatus('local'));
+    }
   }
 
   function addStudent(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const newStudent: Student = {
-      id: `S${String(students.length + 1).padStart(3, '0')}`,
+      id: `S${Date.now().toString().slice(-8)}`,
       name: String(form.get('name') || '새 학생'),
       school: String(form.get('school') || '미입력'),
       grade: String(form.get('grade') || '중1'),
@@ -188,6 +303,12 @@ export default function Home() {
       homework: '확인필요', payment: '완납', overdueAmount: 0, report: '초안', lastRecord: '방금 등록', note: '신규 등록 학생입니다.',
     };
     setStudents((current) => [...current, newStudent]);
+    if (hasCloudDatabase) {
+      void supabaseRequest('students', {
+        method: 'POST',
+        body: JSON.stringify(toRow(newStudent)),
+      }).then(() => setCloudStatus('connected')).catch(() => setCloudStatus('local'));
+    }
     setAddOpen(false);
     event.currentTarget.reset();
   }
@@ -210,7 +331,7 @@ export default function Home() {
               return <button key={item.id} type="button" onClick={() => changeSection(item.id)} className={`flex h-11 w-full items-center gap-3 rounded-xl px-3 text-left text-sm transition ${active ? 'bg-sidebar-primary text-sidebar-primary-foreground' : 'text-sidebar-foreground/72 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'}`}><Icon className="size-4" aria-hidden="true" /><span>{item.label}</span></button>;
             })}
           </nav>
-          <div className="mt-auto rounded-2xl bg-sidebar-accent p-4 text-sm text-sidebar-accent-foreground"><div className="mb-1 flex items-center gap-2 font-medium"><CircleAlert className="size-4" aria-hidden="true" />데모 데이터</div><p className="text-xs leading-5 opacity-70">화면의 학생, 학교, 연락처는 모두 가상 정보입니다.</p></div>
+          <div className="mt-auto rounded-2xl bg-sidebar-accent p-4 text-sm text-sidebar-accent-foreground"><div className="mb-1 flex items-center gap-2 font-medium"><CircleAlert className="size-4" aria-hidden="true" />데모 데이터</div><p className="text-xs leading-5 opacity-70">화면의 학생, 학교, 연락처는 모두 가상 정보입니다.</p><div className="mt-3 flex items-center gap-2 border-t border-sidebar-border pt-3 text-xs"><span className={`size-2 rounded-full ${cloudStatus === 'connected' ? 'bg-emerald-400' : cloudStatus === 'connecting' ? 'bg-amber-300' : 'bg-slate-400'}`} /><span>{cloudStatus === 'connected' ? 'Supabase 저장 연결됨' : cloudStatus === 'connecting' ? '데이터 연결 중' : '기기 내 저장 모드'}</span></div></div>
         </aside>
         {mobileMenu && <button type="button" aria-label="메뉴 닫기" className="fixed inset-0 z-30 bg-black/30 lg:hidden" onClick={() => setMobileMenu(false)} />}
 
